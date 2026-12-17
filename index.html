@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07080b">
+<title>Tab A9+ EQ Studio · Poweramp &amp; Dolby Atmos Equalizer</title>
+<meta name="description" content="A live 10-band graphic EQ, Poweramp-style tone knobs, 360° spatial stage and Sunday Suspense preset for your tablet. Runs entirely in the browser with the Web Audio API.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%230b0d11'/%3E%3Cg stroke='%23ffb454' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M7 16h1'/%3E%3Cpath d='M11.5 11v10'/%3E%3Cpath d='M16 7.5v17'/%3E%3Cpath d='M20.5 11v10'/%3E%3Cpath d='M25 16h1'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="./assets/styles.css">
+</head>
+<body>
+<div class="backdrop" aria-hidden="true">
+  <div class="glow glow-a"></div>
+  <div class="glow glow-b"></div>
+  <div class="grain"></div>
+</div>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true">
+      <svg viewBox="0 0 32 32" focusable="false">
+        <g stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+          <path d="M6 16h1.2"/><path d="M11 11.5v9"/><path d="M16 7.5v17"/><path d="M21 11.5v9"/><path d="M25.8 16h1.2"/>
+        </g>
+      </svg>
+    </span>
+    <div class="brand-text">
+      <h1>Tab A9+ EQ Studio</h1>
+      <p>Poweramp &amp; Dolby Atmos equalizer</p>
+    </div>
+  </div>
+
+  <div class="top-actions">
+    <div class="engine-state" id="engineState" data-state="idle">
+      <span class="dot" aria-hidden="true"></span>
+      <span id="engineStateText">Engine idle</span>
+    </div>
+
+    <div class="source-picker">
+      <label class="sr-only" for="sourceSelect">Audio source</label>
+      <select id="sourceSelect" title="Audio source">
+        <option value="demo">Suspense bed</option>
+        <option value="pink">Pink noise</option>
+        <option value="sweep">Sine sweep</option>
+        <option value="file">Your audio…</option>
+      </select>
+      <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <input type="file" id="fileInput" accept="audio/*" hidden>
+    </div>
+
+    <button id="playBtn" class="btn btn-play" type="button" aria-pressed="false">
+      <svg class="icon-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3.2v9.6L13 8z" fill="currentColor"/></svg>
+      <svg class="icon-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 3.2h2.2v9.6H4.5zM9.3 3.2h2.2v9.6H9.3z" fill="currentColor"/></svg>
+      <span id="playLabel">Play</span>
+    </button>
+
+    <div class="meters" aria-hidden="true">
+      <div class="meter"><i id="meterL"></i></div>
+      <div class="meter"><i id="meterR"></i></div>
+    </div>
+
+    <button id="bypassBtn" class="btn btn-ghost" type="button" aria-pressed="false" title="Bypass the whole chain (B)">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M4.4 4.9a5 5 0 1 0 7.2 0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      EQ
+    </button>
+  </div>
+</header>
+
+<main class="layout">
+  <div class="col-main">
+    <section class="card curve-card" aria-labelledby="curveTitle">
+      <div class="card-head">
+        <div class="head-titles">
+          <h2 id="curveTitle">Response</h2>
+          <p class="hint" id="curveHint">Drag a handle, or drag across the curve to shape it.</p>
+        </div>
+        <div class="readouts">
+          <div class="readout"><span class="k">Boost</span><span class="v num" id="readBoost">+0.0 dB</span></div>
+          <div class="readout"><span class="k">Peak gain</span><span class="v num" id="readPeak">0.0 dB</span></div>
+          <div class="readout"><span class="k">Preamp</span><span class="v num" id="readPreamp">0.0 dB</span></div>
+        </div>
+      </div>
+
+      <div class="graph-wrap" id="graphWrap">
+        <canvas id="responseCanvas" aria-label="Frequency response curve from 20 Hz to 20 kHz. Adjust the band sliders below or drag the curve." role="img"></canvas>
+        <div class="graph-badge" id="graphBadge" hidden>+0.0 dB · 1.0 kHz</div>
+      </div>
+
+      <div class="band-panel">
+        <div class="band-head">
+          <span class="eyebrow">Graphic EQ · ±15 dB · Q 1.41</span>
+          <div class="band-head-actions">
+            <button class="link-btn" id="flattenBtn" type="button">Flatten</button>
+            <button class="link-btn" id="invertBtn" type="button">Invert</button>
+            <span class="safety-flag" id="clampFlag" hidden>boosts clamped</span>
+          </div>
+        </div>
+        <div class="bands" id="bandRow">
+          <!-- band sliders injected -->
+        </div>
+      </div>
+    </section>
+
+    <section class="card knobs-card" aria-labelledby="knobsTitle">
+      <div class="card-head">
+        <div class="head-titles">
+          <h2 id="knobsTitle">Poweramp-style knobs</h2>
+          <p class="hint">Tone, gain and stereo stage — the same controls Poweramp exposes, with the tablet's speakers in mind.</p>
+        </div>
+        <button class="link-btn" id="resetToneBtn" type="button">Reset tone</button>
+      </div>
+      <div class="knob-grid" id="knobGrid"><!-- knobs injected --></div>
+    </section>
+  </div>
+
+  <div class="col-side">
+    <section class="card spatial-card" aria-labelledby="spatialTitle">
+      <div class="card-head">
+        <div class="head-titles">
+          <h2 id="spatialTitle">360° Spatial engine</h2>
+          <p class="hint">360 RA · Atmos · Immersive · AMBEO</p>
+        </div>
+      </div>
+      <div class="segmented" id="spatialModes" role="group" aria-label="Spatial profile">
+        <button type="button" data-mode="off" class="is-active">Off</button>
+        <button type="button" data-mode="ra">360 RA</button>
+        <button type="button" data-mode="atmos">Atmos</button>
+        <button type="button" data-mode="immersive">Immersive</button>
+        <button type="button" data-mode="ambeo">AMBEO</button>
+      </div>
+      <div class="knob-grid knob-grid-3" id="spatialKnobs"><!-- knobs injected --></div>
+      <p class="copy">Sony 360 Reality Audio, Dolby Atmos, Bose Immersive and Sennheiser AMBEO all keep a dedicated sub and height layer. These two shelves plus the mid/side stage reproduce that channel layout from a stereo file, without touching the centre-panned vocal.</p>
+    </section>
+
+    <section class="card suspense-card" aria-labelledby="suspenseTitle">
+      <div class="suspense-head">
+        <div class="suspense-art" aria-hidden="true">
+          <svg viewBox="0 0 64 64" focusable="false">
+            <defs>
+              <linearGradient id="micGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#ffc978"/><stop offset="1" stop-color="#e2703a"/>
+              </linearGradient>
+            </defs>
+            <rect x="24" y="9" width="16" height="26" rx="8" fill="url(#micGrad)"/>
+            <path d="M32 39v11M24 50h16" stroke="#ffb454" stroke-width="2" stroke-linecap="round" fill="none" opacity=".9"/>
+            <path d="M18 29a14 14 0 0 0 28 0" stroke="#ffb454" stroke-width="2" stroke-linecap="round" fill="none" opacity=".55"/>
+            <path d="M9 22a24 24 0 0 0 0 14M55 22a24 24 0 0 1 0 14" stroke="#e2703a" stroke-width="1.6" stroke-linecap="round" fill="none" opacity=".45"/>
+          </svg>
+        </div>
+        <div class="suspense-meta">
+          <span class="eyebrow">Radio drama · Kolkata</span>
+          <h2 id="suspenseTitle">Sunday Suspense · 98.3 FM</h2>
+          <p>Bengali horror radio-theatre since June 2009 — Mir Afsar Ali, Deep, Richard, Indrani. Satyajit Ray's Shonku &amp; Feluda, Byomkesh, Tarini Khuro and Sherlock.</p>
+        </div>
+      </div>
+
+      <div class="knob-grid knob-grid-3" id="suspenseKnobs"><!-- knobs injected --></div>
+
+      <p class="copy">The show's sound design is a cinematic score under spoken Bengali — deep drones, rain, footsteps and sudden stingers. <strong>Dread</strong> modulates the whole signal with a slow sine tremolo (the pulse that sits under a suspense cue), while <strong>Narration</strong> peaks at 3.2&nbsp;kHz to keep the recitation above the music. Export writes bands, shelves and the narration peak as a normal Poweramp preset.</p>
+
+      <div class="row-actions">
+        <button class="btn btn-soft" id="loadSuspenseBtn" type="button">Load the preset</button>
+        <button class="btn btn-ghost" id="auditionBtn" type="button" title="Play the generated radio-drama bed">Audition bed</button>
+      </div>
+    </section>
+
+    <section class="card safety-card" aria-labelledby="safetyTitle">
+      <div class="card-head">
+        <div class="head-titles">
+          <h2 id="safetyTitle">Effects &amp; safety</h2>
+          <p class="hint">Dolby profile on tablet</p>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="dolbyToggle" checked>
+          <span class="track" aria-hidden="true"><span class="thumb"></span></span>
+          <span class="sr-only">Dolby profile: clamp boosts and auto-lower the preamp</span>
+        </label>
+      </div>
+
+      <div class="headroom">
+        <div class="headroom-top">
+          <span class="eyebrow">Predicted peak</span>
+          <span class="num" id="headroomValue">0.0 dBFS</span>
+        </div>
+        <div class="headroom-track" role="img" aria-label="Predicted output peak level">
+          <div class="headroom-zero" aria-hidden="true"></div>
+          <div class="headroom-fill" id="headroomFill"></div>
+          <div class="headroom-marker" id="headroomMarker"></div>
+        </div>
+        <div class="headroom-scale" aria-hidden="true"><span>−18</span><span>−12</span><span>−6</span><span>0</span><span>+6</span></div>
+      </div>
+
+      <p class="copy" id="safetyCopy">Boosts are clamped to +6 dB and the preamp is lowered so the Atmos shelf and this curve never add up past 0 dBFS.</p>
+
+      <div class="stat-list" id="safetyKnobs"></div>
+    </section>
+  </div>
+</main>
+
+<footer class="footer">
+  <div class="preset-bar">
+    <span class="eyebrow">Presets</span>
+    <div class="chips" id="presetChips"><!-- preset chips injected --></div>
+  </div>
+  <div class="footer-actions">
+    <div class="menu">
+      <button class="btn btn-ghost" id="exportBtn" type="button" aria-expanded="false" aria-haspopup="true">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3-3m-3 3L5 7M3 12.5h10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Export
+      </button>
+      <div class="menu-list" id="exportMenu" role="menu" hidden>
+        <button type="button" role="menuitem" data-export="poweramp">Poweramp preset <span>.txt</span></button>
+        <button type="button" role="menuitem" data-export="graphic">GraphicEQ line <span>.txt</span></button>
+        <button type="button" role="menuitem" data-export="json">Session <span>.json</span></button>
+      </div>
+    </div>
+    <button class="btn btn-ghost" id="importBtn" type="button">Import</button>
+    <input type="file" id="importInput" accept=".txt,.json,text/plain,application/json" hidden>
+  </div>
+  <p class="fineprint">Runs entirely on this device — no uploads, no analytics. Not affiliated with Poweramp, Dolby, Sony, Sennheiser, Bose or Radio Mirchi. Shortcuts: <kbd>space</kbd> play · <kbd>B</kbd> bypass · <kbd>F</kbd> flatten · <kbd>R</kbd> reset.</p>
+</footer>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<aside class="dropzone" id="dropzone" hidden>
+  <div class="dropzone-inner">
+    <strong>Drop an audio file</strong>
+    <span>MP3, WAV, M4A, OGG or FLAC — it stays on your device.</span>
+  </div>
+</aside>
+
+<script type="module" src="./src/app.js"></script>
+</body>
+</html>
