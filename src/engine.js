@@ -11,7 +11,7 @@
  */
 
 import { BAND_FREQS, Q_GRAPHIC, clamp } from './dsp.js';
-import { effectivePreamp, filterSpecs } from './state.js';
+import { deviceSpecs, effectivePreamp, filterSpecs } from './state.js';
 
 const dbToGain = (db) => Math.pow(10, db / 20);
 const RAMP = 0.02;
@@ -342,6 +342,14 @@ export class StudioEngine {
     this.sub = shelf('lowshelf', 40, 0.707);
     this.air = shelf('highshelf', 12500, 0.707);
     this.narration = shelf('peaking', 3200, 1.1);
+    this.deviceNodes = Array.from({ length: 6 }, () => {
+      const node = ctx.createBiquadFilter();
+      node.type = 'peaking';
+      node.frequency.value = 1000;
+      node.Q.value = 0.7;
+      node.gain.value = 0;
+      return node;
+    });
 
     // wet / dry
     this.dry = gain(0);
@@ -442,7 +450,12 @@ export class StudioEngine {
     this.input.connect(this.preamp);
     this.input.connect(this.dry);
 
-    const chain = [this.preamp, ...this.bandNodes, this.bass, this.extra, this.bassBoost, this.treble, this.sub, this.air, this.narration, this.wet];
+    const chain = [
+      this.preamp, ...this.bandNodes,
+      this.bass, this.extra, this.bassBoost, this.treble, this.sub, this.air, this.narration,
+      ...this.deviceNodes,
+      this.wet,
+    ];
     for (let i = 0; i < chain.length - 1; i += 1) chain[i].connect(chain[i + 1]);
 
     let node = this.wet;
@@ -494,6 +507,19 @@ export class StudioEngine {
       };
       const node = map[spec.id];
       if (node) set(node.gain, spec.gain);
+    });
+
+    const device = deviceSpecs(state);
+    this.deviceNodes.forEach((node, index) => {
+      const spec = device[index];
+      if (!spec) {
+        set(node.gain, 0);
+        return;
+      }
+      if (node.type !== spec.type) node.type = spec.type;
+      set(node.frequency, spec.freq);
+      set(node.Q, spec.q ?? 0.707);
+      set(node.gain, spec.gain);
     });
 
     set(this.sideGain.gain, clamp(state.spatial.width, 0, 2));
@@ -623,6 +649,33 @@ export class StudioEngine {
     };
     this.levels = { l: read(this.meterL), r: read(this.meterR) };
     return this.levels;
+  }
+
+  /** Highest instantaneous sample across both channels — drives the clip LED. */
+  readPeak() {
+    if (!this.ctx) return 0;
+    if (!this.peakBuffer) this.peakBuffer = new Float32Array(this.meterL.fftSize);
+    let peak = 0;
+    for (const analyser of [this.meterL, this.meterR]) {
+      analyser.getFloatTimeDomainData(this.peakBuffer);
+      for (let i = 0; i < this.peakBuffer.length; i += 1) {
+        const value = Math.abs(this.peakBuffer[i]);
+        if (value > peak) peak = value;
+      }
+    }
+    return peak;
+  }
+
+  /** Mic analyser for the auto-tune routine; never connected to the output. */
+  createMicAnalyser(stream) {
+    const source = this.ctx.createMediaStreamSource(stream);
+    const analyser = this.ctx.createAnalyser();
+    analyser.fftSize = 8192;
+    analyser.smoothingTimeConstant = 0.35;
+    analyser.minDecibels = -110;
+    analyser.maxDecibels = -10;
+    source.connect(analyser);
+    return analyser;
   }
 
   readSpectrum() {

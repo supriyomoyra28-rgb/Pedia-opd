@@ -141,7 +141,10 @@ export class ResponseGraph {
 
     this.drawGrid();
     if (this.spectrum) this.drawSpectrum();
-    if (this.analysis) this.drawCurve();
+    if (this.analysis) {
+      this.drawCurve();
+      if (this.analysis.deviceCurve) this.drawDeviceCurve();
+    }
     if (this.state) this.drawHandles();
     this.drawAxisLabels();
   }
@@ -295,6 +298,32 @@ export class ResponseGraph {
       ctx.fillText('peak', x1 - 2, y - 5);
       ctx.restore();
     }
+  }
+
+  drawDeviceCurve() {
+    const { ctx, analysis } = this;
+    const { x0, x1 } = this.plot;
+    const pts = analysis.deviceCurve;
+    ctx.save();
+    ctx.beginPath();
+    pts.forEach((db, index) => {
+      const x = this.xForFreq(analysis.freqs[index]);
+      const y = this.yForDb(db);
+      if (index === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = 'rgba(92,224,193,0.55)';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([5, 5]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(92,224,193,0.75)';
+    ctx.font = '9px "SF Mono", ui-monospace, monospace';
+    ctx.textAlign = 'right';
+    const last = pts[pts.length - 1];
+    ctx.fillText('device', x1 - 4, this.yForDb(last) - 6);
+    ctx.restore();
+    void x0;
   }
 
   drawHandles() {

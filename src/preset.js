@@ -12,7 +12,15 @@
  */
 
 import { BAND_FREQS, Q_GRAPHIC, clamp, responseDb } from './dsp.js';
-import { createState, effectivePreamp, filterSpecs, normalizeState } from './state.js';
+import {
+  DEVICE_OUTPUTS,
+  PLACEMENTS,
+  createState,
+  deviceSpecs,
+  effectivePreamp,
+  filterSpecs,
+  normalizeState,
+} from './state.js';
 
 export const PRESET_NAME = 'Tab A9+ EQ Studio';
 
@@ -63,7 +71,18 @@ export function buildPowerampPreset(state, date = new Date()) {
     n += 1;
   }
 
+  const output = DEVICE_OUTPUTS[state.device?.output];
+  const placement = PLACEMENTS[state.device?.placement];
   lines.push('');
+  lines.push(`; Device: ${output ? output.label : 'unknown'} · ${placement ? placement.label : 'unknown'}`);
+  const modelled = deviceSpecs(state);
+  if (modelled.length) {
+    lines.push('; Modelled device curve (also folded into the GraphicEQ export):');
+    for (const spec of modelled) {
+      const type = spec.type === 'peaking' ? 'PK' : spec.type === 'lowshelf' ? 'LSC' : 'HSC';
+      lines.push(`;   ${type} Fc ${spec.freq} Hz Gain ${fx(spec.gain)} dB Q ${(spec.q ?? 0.707).toFixed(2)}`);
+    }
+  }
   lines.push('; Dread tremolo and stereo width are live-preview only:');
   lines.push(`; dread=${state.suspense.dread.toFixed(2)} pulse=${state.suspense.pulse.toFixed(2)}Hz`);
   lines.push(`; width=${state.spatial.width.toFixed(2)} xpanse=${state.xpanse.toFixed(2)}`);

@@ -18,6 +18,98 @@ import {
   roundToStep,
 } from './dsp.js';
 
+export const Q_RANGE = { min: 0.5, max: 4, step: 0.01 };
+
+/**
+ * Modelled starting curves for the Tab A9+'s outputs and positions. These are
+ * estimates, not factory measurements — the Auto tune routine replaces them
+ * with a measurement of the actual unit.
+ */
+export const DEVICE_OUTPUTS = {
+  speakers: {
+    label: 'Quad speakers',
+    sub: 'Built-in · 4 drivers',
+    ceiling: 6,
+    specs: [
+      { type: 'lowshelf', freq: 70, gain: -4, q: 0.7 },
+      { type: 'peaking', freq: 380, gain: 1.5, q: 1.0 },
+      { type: 'peaking', freq: 1400, gain: -2, q: 1.2 },
+      { type: 'highshelf', freq: 9000, gain: 2.5, q: 0.7 },
+    ],
+  },
+  wired: {
+    label: 'Wired 3.5 mm',
+    sub: 'Headphones',
+    ceiling: 12,
+    specs: [
+      { type: 'lowshelf', freq: 30, gain: 1.5, q: 0.7 },
+      { type: 'peaking', freq: 3000, gain: 1, q: 1.0 },
+      { type: 'highshelf', freq: 12000, gain: -1, q: 0.7 },
+    ],
+  },
+  bluetooth: {
+    label: 'Bluetooth',
+    sub: 'Wireless',
+    ceiling: 9,
+    specs: [
+      { type: 'lowshelf', freq: 55, gain: 2, q: 0.7 },
+      { type: 'peaking', freq: 2500, gain: 1, q: 1.2 },
+      { type: 'highshelf', freq: 11000, gain: -2, q: 0.7 },
+    ],
+  },
+  dac: {
+    label: 'USB-C DAC',
+    sub: 'External',
+    ceiling: 12,
+    specs: [
+      { type: 'lowshelf', freq: 40, gain: 1, q: 0.7 },
+    ],
+  },
+};
+
+export const PLACEMENTS = {
+  landscape: {
+    label: 'Landscape',
+    sub: 'Two hands, on a stand',
+    specs: [
+      { type: 'peaking', freq: 180, gain: -1.5, q: 0.8 },
+      { type: 'highshelf', freq: 12000, gain: 1, q: 0.7 },
+    ],
+  },
+  portrait: {
+    label: 'Portrait',
+    sub: 'Held upright',
+    specs: [
+      { type: 'peaking', freq: 180, gain: 1, q: 0.8 },
+      { type: 'highshelf', freq: 12000, gain: 2.5, q: 0.7 },
+    ],
+  },
+  close: {
+    label: 'Held close',
+    sub: 'On your lap',
+    specs: [
+      { type: 'lowshelf', freq: 80, gain: -3, q: 0.7 },
+      { type: 'highshelf', freq: 12000, gain: -1.5, q: 0.7 },
+    ],
+  },
+};
+
+/** Up to six extra biquads representing the modelled device + placement. */
+export function deviceSpecs(state) {
+  if (!state.device || !state.device.correction) return [];
+  const output = DEVICE_OUTPUTS[state.device.output] || DEVICE_OUTPUTS.speakers;
+  const placement = PLACEMENTS[state.device.placement] || PLACEMENTS.landscape;
+  return [...output.specs, ...placement.specs]
+    .slice(0, 6)
+    .map((spec, index) => ({ ...spec, id: `device-${index}` }));
+}
+
+/** Speaker protection ceiling depends on what is plugged in. */
+export function boostCeiling(state) {
+  const output = DEVICE_OUTPUTS[state.device?.output] || DEVICE_OUTPUTS.speakers;
+  return output.ceiling;
+}
+
 export const SPATIAL_MODES = {
   off: { label: 'Off', sub: 0, air: 0, width: 1 },
   ra: { label: '360 RA', sub: 2.5, air: 1.5, width: 1.15 },
@@ -41,6 +133,8 @@ export function createState() {
     spatial: { mode: 'off', sub: 0, air: 0, width: 1 },
     suspense: { dread: 0, pulse: 1.2, narration: 0 },
     safety: { dolby: true, bypass: false },
+    device: { output: 'speakers', placement: 'landscape', correction: true },
+    q: 1.41,
     source: 'demo',
     preset: 'flat',
   };
@@ -53,6 +147,7 @@ export function cloneState(state) {
     spatial: { ...state.spatial },
     suspense: { ...state.suspense },
     safety: { ...state.safety },
+    device: { ...state.device },
   };
 }
 
@@ -153,6 +248,8 @@ export function applyPreset(state, id) {
   next.preampAuto = true;
   next.source = state.source;
   next.safety = { ...state.safety };
+  next.device = { ...state.device };
+  next.q = state.q;
   return normalizeState(next);
 }
 
@@ -164,7 +261,7 @@ export function filterSpecs(state) {
     type: 'peaking',
     freq: BAND_FREQS[i],
     gain,
-    q: Q_GRAPHIC,
+    q: state.q ?? Q_GRAPHIC,
     id: `band-${i}`,
   }));
 
@@ -178,7 +275,7 @@ export function filterSpecs(state) {
     { type: 'peaking', freq: 3200, gain: state.suspense.narration, q: 1.1, id: 'narration' },
   );
 
-  return specs.filter((s) => Number.isFinite(s.gain));
+  return [...specs, ...deviceSpecs(state)].filter((s) => Number.isFinite(s.gain));
 }
 
 export function autoPreampDb(state, sampleRate = 48000) {
@@ -203,6 +300,7 @@ export function predictedPeakDb(state) {
 export function analysis(state, points = 240) {
   const freqs = logFreqs(points);
   const curve = responseDb(freqs, filterSpecs(state));
+  const device = deviceSpecs(state);
   const peak = curve.reduce((m, v) => Math.max(m, v), -Infinity);
   const preamp = effectivePreamp(state);
   return {
@@ -211,6 +309,8 @@ export function analysis(state, points = 240) {
     peak,
     preamp,
     predictedPeak: peak + preamp + state.levelMatch,
+    deviceCurve: device.length ? responseDb(freqs, device) : null,
+    deviceActive: device.length > 0,
   };
 }
 
@@ -283,6 +383,15 @@ export function normalizeState(input) {
     bypass: safety.bypass === true,
   };
 
+  const device = raw.device || {};
+  state.device = {
+    output: DEVICE_OUTPUTS[device.output] ? device.output : 'speakers',
+    placement: PLACEMENTS[device.placement] ? device.placement : 'landscape',
+    correction: device.correction !== false,
+  };
+
+  state.q = clampRange(typeof raw.q === 'number' ? raw.q : undefined, Q_RANGE, 1.41);
+
   state.source = typeof raw.source === 'string' ? raw.source : 'demo';
   state.preset = typeof raw.preset === 'string' ? raw.preset : 'custom';
 
@@ -290,13 +399,15 @@ export function normalizeState(input) {
   return state;
 }
 
-/** With the Dolby / speaker-protection profile on, positive gains stop at +6 dB. */
+/** With the Dolby / speaker-protection profile on, boosts stop at the
+ *  ceiling for the connected output (6 dB on the tablet speakers). */
 export function clampBoosts(state) {
+  const ceiling = boostCeiling(state);
   let clamped = false;
   const limit = (v) => {
-    if (v > BOOST_CLAMP) {
+    if (v > ceiling) {
       clamped = true;
-      return BOOST_CLAMP;
+      return ceiling;
     }
     return v;
   };
@@ -313,8 +424,9 @@ export function clampBoosts(state) {
 
 export function setBand(state, index, db) {
   const next = cloneState(state);
+  const ceiling = boostCeiling(state);
   let value = roundToStep(clamp(db, GAIN_MIN, GAIN_MAX), 0.5);
-  if (next.safety.dolby && value > BOOST_CLAMP) value = BOOST_CLAMP;
+  if (next.safety.dolby && value > ceiling) value = ceiling;
   next.bands[index] = value;
   return next;
 }

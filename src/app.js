@@ -4,16 +4,21 @@
 
 import {
   BAND_FREQS,
+  BAND_LABELS,
   TONE_RANGES,
   fmtDb,
   fmtValue,
   clamp,
 } from './dsp.js';
 import {
+  DEVICE_OUTPUTS,
+  PLACEMENTS,
   PRESETS,
+  Q_RANGE,
   SPATIAL_MODES,
   analysis as analyseState,
   applyPreset,
+  boostCeiling,
   clampBoosts,
   cloneState,
   createState,
@@ -22,6 +27,7 @@ import {
   normalizeState,
   setBand,
 } from './state.js';
+import { analyseMeasurement, correctionFromSpectrum, measure } from './tune.js';
 import { StudioEngine } from './engine.js';
 import { ResponseGraph } from './curve.js';
 import { createBandSlider, createChip, createKnob, setupSegmented } from './widgets.js';
@@ -34,6 +40,8 @@ import {
 } from './preset.js';
 
 const STORAGE_KEY = 'tab-a9-eq-studio.v1';
+const AB_KEY = 'tab-a9-eq-studio.ab.v1';
+const WAKE_KEY = 'tab-a9-eq-studio.wake.v1';
 
 const $ = (id) => document.getElementById(id);
 
@@ -102,6 +110,33 @@ const els = {
   spatialModes: $('spatialModes'),
   canvas: $('responseCanvas'),
   badge: $('graphBadge'),
+  outputModes: $('outputModes'),
+  placementModes: $('placementModes'),
+  correctionToggle: $('correctionToggle'),
+  deviceModel: $('deviceModel'),
+  ceilingBadge: $('ceilingBadge'),
+  latencyBadge: $('latencyBadge'),
+  tuneBtn: $('tuneBtn'),
+  tuneDialog: $('tuneDialog'),
+  tuneClose: $('tuneClose'),
+  tuneStart: $('tuneStart'),
+  tuneCancel: $('tuneCancel'),
+  tuneApply: $('tuneApply'),
+  tuneIntro: $('tuneIntro'),
+  tuneProgress: $('tuneProgress'),
+  tuneResults: $('tuneResults'),
+  tuneBands: $('tuneBands'),
+  tuneStatus: $('tuneStatus'),
+  tuneBar: $('tuneBar'),
+  tuneLevel: $('tuneLevel'),
+  tuneVerdict: $('tuneVerdict'),
+  abA: $('abA'),
+  abB: $('abB'),
+  wakeBtn: $('wakeBtn'),
+  fsBtn: $('fsBtn'),
+  clipLed: $('clipLed'),
+  qRange: $('qRange'),
+  qValue: $('qValue'),
 };
 
 /* --------------------------------------------------------------- controls */
@@ -278,6 +313,7 @@ function buildSafetyStats() {
     row.append(k, v);
     els.safetyKnobs.append(row);
     if (label === 'Auto preamp') row.dataset.autoPreamp = 'true';
+    if (label === 'Boost limit') row.dataset.stat = 'ceiling';
   }
 }
 buildSafetyStats();
@@ -297,6 +333,103 @@ const presetChips = PRESETS.map((preset) =>
     onClick: () => selectPreset(preset.id),
   }),
 );
+
+/* ------------------------------------------------------- device & A/B */
+
+const ab = { active: 'A', slots: { A: null, B: null }, dirty: { A: false, B: false } };
+
+function loadAb() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AB_KEY) || 'null');
+    if (!raw || !raw.slots) return null;
+    return {
+      active: raw.active === 'B' ? 'B' : 'A',
+      slots: {
+        A: raw.slots.A ? normalizeState(raw.slots.A) : null,
+        B: raw.slots.B ? normalizeState(raw.slots.B) : null,
+      },
+      dirty: {
+        A: raw.dirty ? raw.dirty.A !== false : true,
+        B: raw.dirty ? raw.dirty.B !== false : true,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveAb() {
+  try {
+    localStorage.setItem(AB_KEY, JSON.stringify(ab));
+  } catch {
+    /* storage disabled — A/B still works for the session */
+  }
+}
+
+function storeActiveSlot() {
+  if (!ab.slots.A) return;
+  ab.slots[ab.active] = cloneState(state);
+  ab.dirty[ab.active] = true;
+  saveAb();
+}
+
+function switchAb(slot) {
+  if (slot === ab.active) return;
+  // A slot nobody has touched mirrors the one you are leaving, the way a
+  // plugin's B snapshot does, so a quick A/B starts from an even pair.
+  if (!ab.dirty[slot]) ab.slots[slot] = cloneState(state);
+  if (!ab.slots[slot]) return;
+  storeActiveSlot();
+  state = normalizeState({ ...ab.slots[slot], source: state.source, safety: { ...state.safety } });
+  ab.active = slot;
+  engine.setState(state);
+  render();
+  saveNow();
+  saveAb();
+  toast(`Snapshot ${slot} loaded${state.preset !== 'custom' ? ` · ${state.preset}` : ''}.`);
+}
+
+const outputSwitch = setupSegmented(els.outputModes, (mode) => {
+  if (!DEVICE_OUTPUTS[mode]) return;
+  const before = maxBoost(state);
+  editDevice((next) => { next.device.output = mode; });
+  const output = DEVICE_OUTPUTS[mode];
+  if (maxBoost(state) < before) {
+    toast(`${output.label}: boosts pulled back to +${output.ceiling} dB for this output.`);
+  } else {
+    toast(`${output.label} · boost ceiling +${output.ceiling} dB.`);
+  }
+});
+
+const placementSwitch = setupSegmented(els.placementModes, (mode) => {
+  if (!PLACEMENTS[mode]) return;
+  editDevice((next) => { next.device.placement = mode; });
+});
+
+els.correctionToggle.addEventListener('change', () => {
+  editDevice((next) => { next.device.correction = els.correctionToggle.checked; });
+  toast(els.correctionToggle.checked
+    ? 'Modelled device curve on — the dashed line is what the tablet adds.'
+    : 'Device curve off — a flat reference into the ten bands.');
+});
+
+els.abA.addEventListener('click', () => switchAb('A'));
+els.abB.addEventListener('click', () => switchAb('B'));
+
+els.qRange.addEventListener('input', () => {
+  const value = clamp(Number(els.qRange.value) || 1.41, Q_RANGE.min, Q_RANGE.max);
+  els.qValue.textContent = value.toFixed(2);
+  edit((next) => { next.q = value; });
+});
+els.qRange.addEventListener('dblclick', () => {
+  edit((next) => { next.q = 1.41; });
+});
+
+function editDevice(mutator) {
+  const next = cloneState(state);
+  mutator(next);
+  commit(next);
+}
 
 /* ------------------------------------------------------------------ chart */
 
@@ -333,6 +466,7 @@ function scheduleSave() {
 function commit(next) {
   state = next;
   if (state.safety.dolby) clampBoosts(state);
+  storeActiveSlot();
   render();
   scheduleSave();
   engine.setState(state);
@@ -353,6 +487,7 @@ function selectPreset(id) {
   if (!preset) return;
   const next = applyPreset(state, id);
   state = next;
+  storeActiveSlot();
   render();
   saveNow();
   engine.setState(state);
@@ -398,20 +533,39 @@ function render() {
   els.headroomValue.textContent = `${fmtDb(peak)}FS`;
   els.headroomValue.style.color = peak > 0.05 ? '#ff7a8a' : '';
 
-  els.clampFlag.hidden = !(state.safety.dolby && maxBoost(state) >= 6 - 0.01);
+  const ceiling = boostCeiling(state);
+  const output = DEVICE_OUTPUTS[state.device.output] || DEVICE_OUTPUTS.speakers;
+  const placement = PLACEMENTS[state.device.placement] || PLACEMENTS.landscape;
+
+  els.clampFlag.hidden = !(state.safety.dolby && maxBoost(state) >= ceiling - 0.01);
   els.dolby.checked = state.safety.dolby;
   els.bypassBtn.setAttribute('aria-pressed', String(state.safety.bypass));
   els.bypassBtn.title = state.safety.bypass ? 'Chain bypassed — click to re-engage (B)' : 'Bypass the whole chain (B)';
 
   els.safetyCopy.textContent = state.safety.dolby
-    ? 'Boosts are clamped to +6 dB and the preamp is lowered so the Atmos shelf and this curve never add up past 0 dBFS.'
+    ? `Boosts are clamped to +${ceiling} dB for ${output.label.toLowerCase()} and the preamp is lowered so the device curve and this EQ never add up past 0 dBFS.`
     : 'Speaker protection is off: bands can reach ±15 dB and the preamp is manual. The limiter still catches transients, but watch the headroom meter.';
 
   const autoRow = els.safetyKnobs.querySelector('[data-auto-preamp] b');
   if (autoRow) autoRow.textContent = state.preampAuto ? `${fmtDb(currentAnalysis.preamp)}` : 'manual';
+  const ceilingRow = els.safetyKnobs.querySelector('[data-stat="ceiling"] b');
+  if (ceilingRow) ceilingRow.textContent = `+${ceiling.toFixed(1)} dB`;
 
   presetChips.forEach((chip, i) => chip.setActive(PRESETS[i].id === state.preset));
   els.sourceSelect.value = state.source === 'file' ? 'file' : state.source;
+
+  outputSwitch.setActive(state.device.output);
+  placementSwitch.setActive(state.device.placement);
+  els.correctionToggle.checked = state.device.correction;
+  els.deviceModel.textContent = `${output.label} · ${placement.label.toLowerCase()}`;
+  els.ceilingBadge.textContent = `boost ≤ +${ceiling} dB`;
+  els.qRange.value = String(state.q);
+  els.qValue.textContent = Number(state.q).toFixed(2);
+
+  els.abA.classList.toggle('is-active', ab.active === 'A');
+  els.abB.classList.toggle('is-active', ab.active === 'B');
+  els.abA.setAttribute('aria-pressed', String(ab.active === 'A'));
+  els.abB.setAttribute('aria-pressed', String(ab.active === 'B'));
 
   graph.setModel({ state, analysis: currentAnalysis, sampleRate: engine.sampleRate });
 }
@@ -425,6 +579,7 @@ function setEngineState(status, text) {
 
 engine.onEngineChange = (status, detail) => {
   setEngineState(status, detail);
+  if (status === 'ready') updateLatency();
 };
 
 function formatEngineState(text) {
@@ -439,13 +594,7 @@ function updatePlayButton() {
 async function togglePlay() {
   if (playing) {
     engine.pause();
-    playing = false;
-    playingSource = null;
-    updatePlayButton();
-    els.meterL.style.width = '0%';
-    els.meterR.style.width = '0%';
-    graph.setSpectrum(null);
-    graph.render();
+    stopPlaybackUi();
     return;
   }
 
@@ -461,6 +610,8 @@ async function togglePlay() {
     await engine.play(state.source, payload);
     playing = true;
     updatePlayButton();
+    updateLatency();
+    await acquireWake();
   } catch (error) {
     playing = false;
     playingSource = null;
@@ -617,13 +768,345 @@ els.audition.addEventListener('click', async () => {
   }
 });
 
+function stopPlaybackUi() {
+  playing = false;
+  playingSource = null;
+  updatePlayButton();
+  els.meterL.style.width = '0%';
+  els.meterR.style.width = '0%';
+  releaseWake();
+  graph.setSpectrum(null);
+  graph.render();
+}
+
+/* ------------------------------------------------------------- wake lock */
+
+let wakeEnabled = false;
+let wakeSentinel = null;
+try {
+  wakeEnabled = localStorage.getItem(WAKE_KEY) === '1';
+} catch {
+  wakeEnabled = false;
+}
+
+async function acquireWake() {
+  if (!wakeEnabled || !window.navigator?.wakeLock || document.visibilityState !== 'visible') return;
+  try {
+    wakeSentinel = await window.navigator.wakeLock.request('screen');
+    wakeSentinel.addEventListener?.('release', () => { wakeSentinel = null; });
+  } catch {
+    wakeSentinel = null;
+  }
+}
+
+function releaseWake() {
+  try {
+    wakeSentinel?.release?.();
+  } catch {
+    /* already released */
+  }
+  wakeSentinel = null;
+}
+
+function syncWakeButton() {
+  els.wakeBtn.setAttribute('aria-pressed', String(wakeEnabled));
+  els.wakeBtn.title = wakeEnabled ? 'Screen stays awake while playing' : 'Keep the screen awake while playing';
+}
+
+syncWakeButton();
+
+els.wakeBtn.addEventListener('click', async () => {
+  wakeEnabled = !wakeEnabled;
+  try {
+    localStorage.setItem(WAKE_KEY, wakeEnabled ? '1' : '0');
+  } catch {
+    /* ignore */
+  }
+  syncWakeButton();
+  if (wakeEnabled) {
+    await acquireWake();
+    toast('Screen will stay awake while audio is playing.');
+  } else {
+    releaseWake();
+    toast('Wake lock off.');
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && playing) acquireWake();
+});
+
+/* ------------------------------------------------------------ fullscreen */
+
+els.fsBtn.addEventListener('click', async () => {
+  try {
+    if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+    else await document.exitFullscreen();
+  } catch {
+    toast('Fullscreen is blocked inside this frame — open the preview in its own tab.');
+  }
+});
+
+document.addEventListener('fullscreenchange', () => {
+  const on = Boolean(document.fullscreenElement);
+  els.fsBtn.setAttribute('aria-pressed', String(on));
+  els.fsBtn.title = on ? 'Exit fullscreen' : 'Fullscreen';
+});
+
+/* ----------------------------------------------------------- share links */
+
+function toBase64Url(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(value) {
+  const padded = value.replace(/-/g, '+').replace(/_/g, '/');
+  const binary = atob(padded + '='.repeat((4 - (padded.length % 4)) % 4));
+  const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+function buildShareUrl() {
+  const payload = { v: 1, s: state };
+  const { origin, pathname } = window.location;
+  return `${origin}${pathname}#s=${toBase64Url(JSON.stringify(payload))}`;
+}
+
+async function copyText(text) {
+  if (window.navigator?.clipboard?.writeText) {
+    await window.navigator.clipboard.writeText(text);
+    return;
+  }
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.setAttribute('readonly', '');
+  field.style.position = 'fixed';
+  field.style.opacity = '0';
+  document.body.append(field);
+  field.select();
+  const ok = document.execCommand?.('copy');
+  field.remove();
+  if (!ok) throw new Error('Clipboard unavailable');
+}
+
+function readSharedState(hash = window.location.hash) {
+  const match = /[#&]s=([A-Za-z0-9_-]+)/.exec(hash || '');
+  if (!match) return null;
+  try {
+    const parsed = JSON.parse(fromBase64Url(match[1]));
+    return normalizeState(parsed.state || parsed.s || parsed);
+  } catch {
+    return null;
+  }
+}
+
+/* ------------------------------------------------------------- auto tune */
+
+let tuneResult = null;
+let tuneBusy = false;
+let tuneCancelled = false;
+
+function resetTuneUi() {
+  tuneCancelled = false;
+  tuneResult = null;
+  els.tuneIntro.hidden = false;
+  els.tuneProgress.hidden = true;
+  els.tuneResults.hidden = true;
+  els.tuneStart.hidden = false;
+  els.tuneStart.disabled = false;
+  els.tuneApply.hidden = true;
+  els.tuneBar.style.width = '0%';
+  els.tuneLevel.style.width = '0%';
+  els.tuneStatus.textContent = 'Ready when you are.';
+  els.tuneBands.textContent = '';
+  els.tuneVerdict.textContent = '';
+}
+
+function openTune() {
+  resetTuneUi();
+  if (state.device.output !== 'speakers') {
+    els.tuneStatus.textContent = `${DEVICE_OUTPUTS[state.device.output].label} is selected — the microphone will mostly hear the room.`;
+  }
+  if (typeof els.tuneDialog.showModal === 'function') els.tuneDialog.showModal();
+  else els.tuneDialog.setAttribute('open', '');
+}
+
+function closeTune() {
+  if (typeof els.tuneDialog.close === 'function') els.tuneDialog.close();
+  else els.tuneDialog.removeAttribute('open');
+  tuneCancelled = true;
+}
+
+function showTuneResult(result, report) {
+  tuneResult = result;
+  els.tuneProgress.hidden = true;
+  els.tuneResults.hidden = false;
+  els.tuneApply.hidden = false;
+  els.tuneBands.textContent = '';
+
+  result.bands.forEach((db, index) => {
+    const cell = document.createElement('div');
+    cell.className = 'tune-band';
+    const freq = document.createElement('span');
+    freq.className = 'f';
+    freq.textContent = BAND_LABELS[index];
+    const bar = document.createElement('span');
+    bar.className = 'b';
+    const fill = document.createElement('i');
+    if (db < 0) fill.className = 'neg';
+    const height = (Math.abs(db) / 9) * 50;
+    fill.style.height = `${height}%`;
+    fill.style.top = `${db >= 0 ? 50 - height : 50}%`;
+    bar.append(fill);
+    const value = document.createElement('span');
+    value.className = 'v';
+    value.textContent = `${db > 0 ? '+' : db < 0 ? '\u2212' : ''}${Math.abs(db).toFixed(1)}`;
+    cell.append(freq, bar, value);
+    els.tuneBands.append(cell);
+  });
+
+  const largest = result.bands.reduce((max, v) => Math.max(max, Math.abs(v)), 0);
+  els.tuneVerdict.textContent = `${report.frames} frames · peak ${report.peakDb.toFixed(0)} dBFS · largest correction ${largest.toFixed(1)} dB. Values above the output ceiling are clamped on apply.`;
+}
+
+async function runTune() {
+  if (tuneBusy) return;
+  tuneBusy = true;
+  tuneCancelled = false;
+  els.tuneStart.hidden = true;
+  els.tuneIntro.hidden = true;
+  els.tuneResults.hidden = true;
+  els.tuneProgress.hidden = false;
+  els.tuneBar.style.width = '0%';
+  els.tuneLevel.style.width = '0%';
+  els.tuneStatus.textContent = 'Requesting the microphone…';
+
+  let stream = null;
+  let levelTimer = 0;
+  try {
+    await engine.init();
+    updateLatency();
+    if (!window.navigator?.mediaDevices?.getUserMedia) {
+      throw new Error('This browser will not open a microphone. Set the bands by hand instead.');
+    }
+
+    try {
+      stream = await window.navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: 1,
+        },
+      });
+    } catch (error) {
+      if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
+        throw new Error('Microphone permission was declined. Allow it in the browser, or set the bands by hand.');
+      }
+      if (error.name === 'NotFoundError' || error.name === 'OverconstrainedError') {
+        throw new Error('No microphone was found on this device. Set the bands by hand instead.');
+      }
+      throw new Error('The microphone could not be opened. Set the bands by hand instead.');
+    }
+
+    const analyser = engine.createMicAnalyser(stream);
+    const meterBuffer = new Float32Array(analyser.fftSize);
+    levelTimer = window.setInterval(() => {
+      analyser.getFloatTimeDomainData(meterBuffer);
+      let sum = 0;
+      for (let i = 0; i < meterBuffer.length; i += 1) sum += meterBuffer[i] * meterBuffer[i];
+      const rms = Math.sqrt(sum / meterBuffer.length);
+      const db = 20 * Math.log10(rms + 1e-7);
+      els.tuneLevel.style.width = `${clamp(((db + 72) / 72) * 100, 0, 100)}%`;
+    }, 90);
+
+    // Measure the speaker, not the EQ: bypass the chain and drop the level.
+    const measurement = cloneState(state);
+    measurement.safety.bypass = true;
+    measurement.levelMatch = -12;
+    engine.setState(measurement);
+    await engine.play('pink');
+    playing = false;
+    updatePlayButton();
+
+    els.tuneStatus.textContent = 'Measuring — stay quiet for six seconds…';
+    const captured = await measure(analyser, {
+      seconds: 6,
+      onProgress: (progress) => { els.tuneBar.style.width = `${(progress * 100).toFixed(1)}%`; },
+      isCancelled: () => tuneCancelled || !els.tuneDialog.open,
+    });
+
+    const report = analyseMeasurement(captured.spectrum, captured.sampleRate);
+    report.frames = captured.frames;
+    if (!report.usable) {
+      throw new Error(report.tooQuiet
+        ? 'The microphone heard almost nothing. Raise the volume to about 40% and try again.'
+        : 'That measurement was too flat to be useful. Check that the speakers are playing.');
+    }
+
+    showTuneResult(correctionFromSpectrum(captured.spectrum, captured.sampleRate), report);
+    els.tuneStatus.textContent = 'Measurement complete.';
+  } catch (error) {
+    if (!tuneCancelled && els.tuneDialog.open) {
+      els.tuneProgress.hidden = true;
+      els.tuneIntro.hidden = false;
+      els.tuneStart.hidden = false;
+      els.tuneStatus.textContent = error.message || 'Measurement failed.';
+      toast(error.message || 'Measurement failed.');
+    }
+  } finally {
+    window.clearInterval(levelTimer);
+    if (stream) stream.getTracks().forEach((track) => track.stop());
+    engine.pause();
+    engine.setState(state);
+    tuneBusy = false;
+    updateLatency();
+  }
+}
+
+els.tuneBtn.addEventListener('click', openTune);
+els.tuneClose.addEventListener('click', closeTune);
+els.tuneCancel.addEventListener('click', closeTune);
+els.tuneStart.addEventListener('click', runTune);
+els.tuneDialog.addEventListener('cancel', () => {
+  tuneCancelled = true;
+  resetTuneUi();
+});
+els.tuneDialog.addEventListener('close', () => {
+  tuneCancelled = true;
+  resetTuneUi();
+});
+els.tuneApply.addEventListener('click', () => {
+  if (!tuneResult) return;
+  const bands = tuneResult.bands.slice();
+  edit((next) => { next.bands = bands; });
+  closeTune();
+  toast('Measured curve applied — the preamp has been re-balanced for safety.');
+});
+
+function updateLatency() {
+  if (!engine.ready) {
+    els.latencyBadge.textContent = 'audio idle';
+    return;
+  }
+  const rate = engine.ctx.sampleRate / 1000;
+  const latency = engine.ctx.baseLatency ? ` · ${(engine.ctx.baseLatency * 1000).toFixed(1)} ms` : '';
+  els.latencyBadge.textContent = `${rate.toFixed(1)} kHz${latency}`;
+}
+
 /* ------------------------------------------------------------------ meter */
 
 let lastFrame = 0;
 let smoothL = 0;
 let smoothR = 0;
 
+let clipUntil = 0;
+
 function frame(time) {
+  els.clipLed.classList.toggle('is-hot', time < clipUntil);
   if (time - lastFrame > 32) {
     lastFrame = time;
     if (playing && engine.ready) {
@@ -632,6 +1115,7 @@ function frame(time) {
       smoothR = Math.max(levels.r, smoothR * 0.82);
       els.meterL.style.width = `${(smoothL * 100).toFixed(1)}%`;
       els.meterR.style.width = `${(smoothR * 100).toFixed(1)}%`;
+      if (engine.readPeak() > 0.985) clipUntil = time + 1400;
       const spectrum = engine.readSpectrum();
       if (spectrum) {
         graph.setSpectrum(spectrum);
@@ -693,6 +1177,12 @@ els.exportMenu.addEventListener('click', (event) => {
     } else if (kind === 'graphic') {
       download(presetFilename('graphic'), buildGraphicEqPreset(state));
       toast('GraphicEQ line exported — the whole chain sampled at third-octave points.');
+    } else if (kind === 'link') {
+      const url = buildShareUrl();
+      copyText(url).then(
+        () => toast('Share link copied — it carries every band and device setting.'),
+        () => toast('Clipboard blocked here — use the JSON export instead.'),
+      );
     } else {
       download(presetFilename('json'), buildSessionJson(state), 'application/json');
       toast('Session exported — re-import it here any time.');
@@ -716,6 +1206,7 @@ els.importInput.addEventListener('change', async () => {
     imported.source = state.source;
     imported.safety = { ...state.safety };
     state = normalizeState(imported);
+    storeActiveSlot();
     render();
     saveNow();
     engine.setState(state);
@@ -769,6 +1260,7 @@ window.addEventListener('drop', (event) => {
         imported.source = state.source;
         imported.safety = { ...state.safety };
         state = normalizeState(imported);
+        storeActiveSlot();
         engine.setState(state);
         render();
         saveNow();
@@ -822,10 +1314,7 @@ document.addEventListener('keydown', (event) => {
 
 window.addEventListener('resize', () => graph.resize());
 
-engine.setState(state);
-render();
-updatePlayButton();
-setEngineState('idle', 'Engine idle');
+const shared = readSharedState();
 
 // A first visit gets the Sunday Suspense curve, because that is what this
 // studio was built to demonstrate. Returning listeners keep their own state.
@@ -835,12 +1324,38 @@ try {
 } catch {
   isFirstVisit = false;
 }
-if (isFirstVisit) {
+
+if (shared) {
+  state = shared;
+} else if (isFirstVisit) {
   state = applyPreset(state, 'suspense');
-  engine.setState(state);
-  render();
+}
+
+// A/B snapshots survive a reload. A shared link always wins over them.
+const storedAb = shared || isFirstVisit ? null : loadAb();
+if (storedAb && storedAb.slots[storedAb.active]) {
+  ab.active = storedAb.active;
+  ab.slots = {
+    A: storedAb.slots.A || cloneState(state),
+    B: storedAb.slots.B || cloneState(state),
+  };
+  ab.dirty = storedAb.dirty || { A: true, B: true };
+  state = normalizeState({ ...ab.slots[ab.active], source: state.source, safety: { ...state.safety } });
+} else {
+  ab.active = 'A';
+  ab.slots = { A: cloneState(state), B: cloneState(state) };
+}
+saveAb();
+
+engine.setState(state);
+render();
+updatePlayButton();
+setEngineState('idle', 'Engine idle');
+if (shared) {
   saveNow();
-  setEngineState('idle', 'Engine idle');
+  toast('Shared preset loaded from the link.');
+} else if (isFirstVisit) {
+  saveNow();
 }
 
 if (supportsWebAudio() === false) {
@@ -854,4 +1369,12 @@ function supportsWebAudio() {
 }
 
 // expose a tiny hook for debugging / tests
-window.__eqStudio = { get state() { return state; }, engine, graph, render };
+window.__eqStudio = {
+  get state() { return state; },
+  engine,
+  graph,
+  render,
+  shareUrl: buildShareUrl,
+  readShared: readSharedState,
+  get ab() { return { active: ab.active, slots: ab.slots }; },
+};
