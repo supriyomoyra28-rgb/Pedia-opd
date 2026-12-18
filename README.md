@@ -7,6 +7,8 @@ for *Sunday Suspense* on Radio Mirchi 98.3.
 Everything runs on the device with the Web Audio API: no build step, no runtime
 dependencies, no uploads.
 
+**Live:** <https://tab-a9-eq-studio.vercel.app/>
+
 ![Tab A9+ EQ Studio](docs/eq-studio.jpg)
 
 ## What it does
